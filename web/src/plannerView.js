@@ -22,3 +22,29 @@ export function rosterAttendanceBehavior(options, declared, fallback, isEvent) {
   if (isEvent && declared == null) return 'no'
   return options.find(option => option.id === (declared ?? fallback ?? 'no'))?.behavior ?? 'no'
 }
+
+export const designs = [
+  ['classic', 'クラシック'],
+  ['a', 'モダン'],
+  ['c', '和風'],
+]
+
+export function appearanceFor(preferences, identity) {
+  const choice = preferences?.[identity]
+  const known = designs.some(([id]) => choice === id)
+  return { design: known ? choice : 'classic', showNotice: !known }
+}
+
+// Count actual replies separately from scheduling defaults, except for unanswered events.
+export function responses({ sessions, monthTeachers, attendance, statusOptions }) {
+  return sessions.map(day => {
+    const totals = { yes: 0, maybe: 0, no: 0, meeting_only: 0, blank: 0 }
+    for (const { name } of monthTeachers) {
+      const value = attendance[name]?.[day.key]
+      const behavior = value == null && !day.eventLabel
+        ? 'blank' : rosterAttendanceBehavior(statusOptions, value, undefined, day.eventLabel)
+      totals[behavior === 'maybe_meeting' ? 'maybe' : behavior]++
+    }
+    return { day, totals }
+  })
+}

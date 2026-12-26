@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import MonthPager from './MonthPager'
+import { useAppearance, DesignNotice, AppearanceDialog, DisplayButton } from './Appearance'
+import { Edition, EditionGate, Home, More } from './Edition'
+import AdminView from './AdminView'
+import { AttendanceView as NewAttendanceView, AttendanceStatsView as NewAttendanceStatsView } from './AttendanceViews'
+import RotationViews from './RotationViews'
+import { ReportView, CollabViewNew } from './WritingViews'
 import { readMonth, reportSyncLabel, rosterAttendanceBehavior } from './plannerView'
 import '@fontsource/noto-sans-jp/400.css'
 import '@fontsource/noto-sans-jp/700.css'
@@ -984,7 +990,7 @@ function BrandIconPicker({ value, onChange, compact = false }) {
     <details className={compact ? 'brand-icon-picker brand-icon-picker-compact' : 'brand-icon-picker'}>
       <summary className="brand-icon-picker-summary">
         <span className="brand-icon-summary-left">
-          <span className="brand-icon-picker-label">サイトアイコン</span>
+          <span className="brand-icon-picker-label">ページ内ロゴ（共有）</span>
           <strong>{activeIcon.label}</strong>
         </span>
         <img src={activeIcon.src} alt="" />
@@ -1072,6 +1078,10 @@ export default function App() {
   const [identity, setIdentity] = useState(loadIdentity)
   const [theme, setTheme] = useState(loadTheme)
   const [textScale, setTextScale] = useState(loadTextScale)
+  const appearance = useAppearance(identity, textScale)
+  const { design } = appearance
+  const [selectedPostId, setSelectedPostId] = useState(null)
+  const [rosterDate, setRosterDate] = useState(null)
   const [textScaleDraft, setTextScaleDraft] = useState(() => String(loadTextScale()))
   const [cloudStatus, setCloudStatus] = useState('connecting')
   const [cloudMessage, setCloudMessage] = useState('共有データに接続しています...')
@@ -1095,7 +1105,7 @@ export default function App() {
     window.history.replaceState(window.history.state, '', url)
   }, [activeView, year, month])
   const [uiMode, setUiMode] = useState(loadUiMode)
-  const [isMobileViewport, setIsMobileViewport] = useState(false)
+  const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia('(max-width: 760px)').matches)
   const [mobileAdminPanel, setMobileAdminPanel] = useState('sessions')
   const [activeLessonReportId, setActiveLessonReportId] = useState('')
   const [backupHistory, setBackupHistory] = useState(loadLocalSnapshots)
@@ -1471,6 +1481,12 @@ export default function App() {
   }
 
   function switchIdentity() {
+    appearance.switchingUser()
+    setSelectedPostId(null)
+    cancelEditBulletin()
+    setNewBulletinText('')
+    setShowNewBulletin(false)
+    setActiveLessonReportId('')
     setIdentity('')
     setExportMessage('')
     setMailPanelOpen(false)
@@ -2061,14 +2077,9 @@ export default function App() {
     setState((s) => {
       const byMonth = { ...(s.sessionManualByMonth[monthKey] ?? {}) }
       const bySession = { ...(byMonth[sessionKey] ?? {}) }
-      if (cls) {
-        delete bySession[cls]
-      } else {
-        delete bySession[sessionKey]
-      }
-      if (Object.keys(bySession).length === 0) {
-        delete byMonth[sessionKey]
-      }
+      if (cls) delete bySession[cls]
+      if (!cls || !Object.keys(bySession).length) delete byMonth[sessionKey]
+      else byMonth[sessionKey] = bySession
       return { ...s, sessionManualByMonth: { ...s.sessionManualByMonth, [monthKey]: byMonth } }
     })
   }
@@ -2555,7 +2566,11 @@ export default function App() {
   function addTeacher() {
     if (!canEditAdmin) return
     setState((s) => ({ ...s, teachers: [...s.teachers, { name: '新しい先生', remote: false, skipMeeting: false, defaultStatus: 'no', maxMonthlyAssignments: '', classes: [] }] }))
-    setTimeout(() => newTeacherRef.current?.focus(), 50)
+    setTimeout(() => {
+      const panel = newTeacherRef.current?.closest('details')
+      if (panel) panel.open = true
+      newTeacherRef.current?.focus()
+    }, 50)
   }
 
   function deleteTeacher(idx) {
@@ -2615,6 +2630,8 @@ export default function App() {
 
   // ── Gate ──────────────────────────────────────────────────────────────────────
   if (!identity || !teachers.some((t) => t.name === identity)) {
+    if (design !== 'classic') return <EditionGate teachers={teachers} adminName={ADMIN_NAME}
+      logo={getBrandIcon(activeBrandIconId).src} onSelect={selectIdentity} />
     return <IdentityGate teachers={teachers} onSelect={selectIdentity} uiMode={uiMode} onUiModeChange={setUiMode} brandIconId={activeBrandIconId} onBrandIconChange={setBrandIcon} />
   }
 
@@ -2694,7 +2711,8 @@ export default function App() {
   const currentDesktopMainView = currentDesktopView === 'attendanceStats'
     ? 'attendance'
     : (currentDesktopView === 'sessions' ? 'schedule' : currentDesktopView)
-  const currentMobileView = canUseView(mobileNavSections, activeView) ? activeView : 'home'
+  const currentMobileView = isAdmin && activeView === 'sessions' ? 'settings'
+    : canUseView(mobileNavSections, activeView) ? activeView : 'home'
   const currentMobileMainView = ['attendanceStats', 'collab', 'settings'].includes(currentMobileView)
     ? 'mobileMore'
     : currentMobileView
@@ -2832,7 +2850,7 @@ export default function App() {
   function ExportActions() {
     return (
       <div className="action-row">
-        <button type="button" className="primary-btn" onClick={openScheduleMailPanel}>担当表をメール送信</button>
+        <button type="button" className="primary-btn" disabled={design !== 'classic' && !isMonthLocked} onClick={openScheduleMailPanel}>担当表をメール送信</button>
         <ScheduleDownloadActions />
         {isAdmin ? <button type="button" className="ghost-btn" onClick={copyLineText}>LINE用テキスト</button> : null}
         {isAdmin ? <button type="button" className="ghost-btn" onClick={exportMonthTable}>月表を保存</button> : null}
@@ -3864,23 +3882,23 @@ export default function App() {
 
         <section className="lesson-form-card">
           <div className="lesson-card-title"><h3>出席者</h3><span>計{countValue || 0}名</span></div>
-          <textarea value={report.attendees || ''} onChange={(e) => setLessonReportField(report.id, 'attendees', e.target.value)} placeholder="孟莉（中）伊藤（中）鈴木（中）..." rows={compact ? 4 : 3} disabled={!canEditReport} />
+          <textarea aria-label="出席者" value={report.attendees || ''} onChange={(e) => setLessonReportField(report.id, 'attendees', e.target.value)} placeholder="孟莉（中）伊藤（中）鈴木（中）..." rows={compact ? 4 : 3} disabled={!canEditReport} />
           <label className="lesson-count-field"><span>人数</span><input value={report.attendeeCount ?? ''} onChange={(e) => setLessonReportField(report.id, 'attendeeCount', e.target.value)} placeholder={autoCountValue || '5'} disabled={!canEditReport} /></label>
         </section>
 
         <section className="lesson-form-card">
           <h3>単元</h3>
-          <textarea value={report.unit || ''} onChange={(e) => setLessonReportField(report.id, 'unit', e.target.value)} placeholder="いろどり初級2 11課 / 中級から学ぶ日本語 p32..." rows={compact ? 4 : 3} disabled={!canEditReport} />
+          <textarea aria-label="単元" value={report.unit || ''} onChange={(e) => setLessonReportField(report.id, 'unit', e.target.value)} placeholder="いろどり初級2 11課 / 中級から学ぶ日本語 p32..." rows={compact ? 4 : 3} disabled={!canEditReport} />
         </section>
 
         <section className="lesson-form-card">
           <h3>授業内容</h3>
-          <textarea className="lesson-long-textarea" value={report.content || ''} onChange={(e) => setLessonReportField(report.id, 'content', e.target.value)} placeholder="本日扱った内容、練習した文型、活動内容など..." rows={compact ? 9 : 10} disabled={!canEditReport} />
+          <textarea aria-label="授業内容" className="lesson-long-textarea" value={report.content || ''} onChange={(e) => setLessonReportField(report.id, 'content', e.target.value)} placeholder="本日扱った内容、練習した文型、活動内容など..." rows={compact ? 9 : 10} disabled={!canEditReport} />
         </section>
 
         <section className="lesson-form-card">
           <h3>申し送り及び感想</h3>
-          <textarea value={report.handoff || ''} onChange={(e) => setLessonReportField(report.id, 'handoff', e.target.value)} placeholder="次回進めるページ、コピー状況、注意点など..." rows={compact ? 6 : 5} disabled={!canEditReport} />
+          <textarea aria-label="申し送り及び感想" value={report.handoff || ''} onChange={(e) => setLessonReportField(report.id, 'handoff', e.target.value)} placeholder="次回進めるページ、コピー状況、注意点など..." rows={compact ? 6 : 5} disabled={!canEditReport} />
         </section>
       </div>
     )
@@ -4743,7 +4761,7 @@ export default function App() {
           ))}
         </nav>
         <section className="mobile-display-settings">
-          <div className="mobile-section-title"><h2>表示設定</h2></div>
+          <DisplayButton onClick={appearance.show} />
           <div className="sidebar-theme">
             {[
               { id: 'clay', label: '明るい' },
@@ -4810,6 +4828,97 @@ export default function App() {
     )
   }
 
+  const mobile = effectiveUiMode === 'mobile'
+  const dialog = <AppearanceDialog {...{ appearance, identity, theme, setTheme, textScale, uiMode, setUiMode }}
+    setTextScale={value => {
+      setTextScale(value)
+      try { localStorage.setItem(DEFAULT_TEXT_SCALE_KEY, String(value)) } catch { /* tab only */ }
+    }}
+    brandPicker={design !== 'classic' && isAdmin && <BrandIconPicker value={activeBrandIconId} onChange={setBrandIcon} />}
+  />
+
+  if (design !== 'classic') {
+    const view = mobile && activeView === 'mobileMore' ? 'mobileMore' : currentDesktopView
+    function navigate(target, item = null) {
+      setSelectedPostId(target === 'collab' ? item : null)
+      setRosterDate(['schedule', 'sessions'].includes(target) ? item : null)
+      if (target === 'sessions') setMobileAdminPanel('sessions')
+      if (target === 'lessonReports') setActiveLessonReportId('')
+      setActiveView(target)
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+    const attendanceProps = {
+      variant: design, mobile, identity, isAdmin, isMonthLocked, monthTeachers, effectiveTeacher, sessions, schedule,
+      attendance, memos, statusOptions, attendanceOptions, handleSelectTeacher, handleStatusChange,
+      setTeacherMonthlyLimit, copyTeacherLink, copiedLink, assignedClassesFor, getAttendanceCounts,
+      getSessionClasses, setStudentCount, setVolunteerOverride, navigate,
+    }
+    function content() {
+      switch (view) {
+        case 'attendance': return <NewAttendanceView key={monthKey} {...attendanceProps} />
+        case 'attendanceStats': return <NewAttendanceStatsView key={monthKey} {...attendanceProps} />
+        case 'schedule':
+        case 'sessions':
+          return <RotationViews key={monthKey} variant={design} mobile={mobile} editing={view === 'sessions'} initialDateKey={rosterDate}
+            mailPanel={ScheduleMailPanel()} downloads={ScheduleDownloadActions({})} setActiveView={navigate}
+            {...{
+              monthKey, isAdmin, isMonthLocked, canEditAdmin, identity, monthTeachers, sessions, schedule,
+              attendance, statusOptions, nextDateKey, todayDate, dateForSession, getAttendanceCounts,
+              allClasses, sessionClassesByMonth, sessionManualByMonth, attendanceCountsByMonth, setSessionType,
+              getSessionClasses, toggleSessionClass, resetSessionClasses, getManualAssignment, setManualAssignment,
+              resetManualAssignment, setSessionSpecialNote, getStudentCount, setStudentCount, specialRules,
+              setSpecialRule, rerollRandomAssignments, copyLineText, exportMonthTable, exportHtmlTable,
+              openScheduleMailPanel, unlockMonth, finalizeMonth, exportMessage,
+            }} />
+        case 'lessonReports':
+          return <ReportView {...{
+            design, mobile, identity, lessonReportGroups, selectedLessonGroup, selectedLessonReport, previousLessonOption,
+            nextLessonOption, openLessonReportOption, LessonReportFields, LessonReportReference, LessonReportPreview,
+            LessonReportMailDialog, openLessonReportMail, exportLessonReportDocx, exportLessonReportPdf, reportSaveStatus,
+            activeLessonReportId, setActiveLessonReportId, lessonReportsByMonth, lessonReportTimeline,
+          }} />
+        case 'collab':
+          return <>
+            <CollabViewNew {...{
+              design, mobile, identity, isAdmin, selectedPostId, isMonthLocked, showNewBulletin, setShowNewBulletin,
+              newBulletinText, setNewBulletinText, createBulletin, sortedBulletin, editingBulletinId, editingBulletinText,
+              setEditingBulletinText, startEditBulletin, cancelEditBulletin, saveEditBulletin, deleteBulletin,
+              toggleConfirmBulletin, toggleImportantBulletin, togglePinBulletin, moveBulletin, myMemo, setMyMemo,
+              schedule, scheduleTypeLabel, meetingNotes, setMeetingNote, memos, setMemo, archiveEntries, downloadArchive,
+              deleteArchive, ExportActions, AutoTextarea,
+            }} />
+            {ScheduleMailPanel()}
+          </>
+        case 'settings':
+          return <AdminView {...{
+            schedule, scheduleTypeLabel, getAttendanceCounts, teachers, identity, statusOptions, allClasses, defaultClasses,
+            canEditAdmin, newTeacherRef, updateTeacher, setTeacherMonthlyLimit, toggleTeacherClass, addTeacher,
+            deleteTeacher, moveTeacher, newClassRef, renameGlobalClass, addGlobalClass, deleteGlobalClass,
+            toggleDefaultClass, getStudentDefault, setStudentDefault, updateStatusOption, addStatusOption,
+            deleteStatusOption, newStatusRef, navigate, archiveEntries, downloadArchive, deleteArchive,
+          }} backup={DataSafetyPanel({ mobile })} />
+        case 'mobileMore': return <More {...{ isAdmin, navigate, switchIdentity }} showDisplay={appearance.show} />
+        default:
+          return <Home key={monthKey} {...{
+            design, identity, navigate, schedule, monthTeachers, sortedBulletin, nextDateKey, isMonthLocked,
+            assignedClassesFor, getStudentCount, attendance, statusOptions, lessonReportOptions, isAdmin,
+            handleSelectTeacher, unassignedCount, explicitAttendanceCount, totalAttendanceSlots,
+          }} pager={monthPager()} openReport={item => {
+            navigate('lessonReports')
+            openLessonReportOption(item)
+          }} />
+      }
+    }
+    return <>{dialog}<Edition {...{
+      design, view, mobile, identity, isAdmin, navigate, switchIdentity, cloudStatus, cloudMessage,
+      isMonthLocked, unlockMonth,
+    }} logo={getBrandIcon(activeBrandIconId).src} showDisplay={appearance.show}
+      retry={cloudReadyRef.current ? () => setSaveAttempt(n => n + 1) : null}
+      pager={monthPager(view === 'lessonReports' ? moveLessonReportMonth : setViewMonth)}>
+      {content()}
+    </Edition></>
+  }
+
   const views = {
     home: HomeView(),
     attendance: AttendanceView(),
@@ -4832,7 +4941,7 @@ export default function App() {
   }
 
   return (
-    <div className={`page ui-${effectiveUiMode}`} style={{ '--font-scale': textScale / 100 }}>
+    <>{dialog}<div className={`page ui-${effectiveUiMode}`} style={{ '--font-scale': textScale / 100 }}>
       <aside className="app-sidebar desktop-only" aria-label="メインナビゲーション">
         <div className="sidebar-brand">
           <BrandMark iconId={activeBrandIconId} />
@@ -4854,6 +4963,7 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <DisplayButton onClick={appearance.show} />
         <div className="sidebar-theme">
           {[
             { id: 'clay', label: '☀️' },
@@ -4872,6 +4982,7 @@ export default function App() {
       </aside>
 
       <main className="app-main desktop-only">
+        {!mobile && <DesignNotice appearance={appearance} />}
         {isMonthLocked && currentDesktopView !== 'schedule' && (
           <section className="panel lock-banner">
             <div className="lock-banner-inner">
@@ -4884,6 +4995,7 @@ export default function App() {
       </main>
 
       <main className="mobile-app-shell">
+        {mobile && <DesignNotice appearance={appearance} mobile />}
         {isMonthLocked && currentMobileView !== 'schedule' && (
           <section className="mobile-lock-banner">
             <span>確定済み</span>
@@ -4904,6 +5016,6 @@ export default function App() {
           ))}
         </nav>
       </main>
-    </div>
+    </div></>
   )
 }

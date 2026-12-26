@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>わをん</title>
+  <rect width="64" height="64" rx="14" fill="#105f59"/>
+  <path d="M23 12c-2 14-3 26-1 40M11 25l15-5-15 24c13-18 22-22 30-21 15 2 15 24-5 27"
+    fill="none" stroke="#fffdf5" stroke-width="6.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="47" cy="12" r="5.4" fill="#ffad76"/>
+</svg>

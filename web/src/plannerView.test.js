@@ -1,6 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readMonth, stepMonth, reportSyncLabel, rosterAttendanceBehavior } from './plannerView.js'
+import { appearanceFor, readMonth, stepMonth, reportSyncLabel, responses, rosterAttendanceBehavior } from './plannerView.js'
+
+test('the original design is the default and each teacher chooses independently', () => {
+  const prefs = { one: 'a', two: 'c', three: 'classic', four: 'invalid' }
+  assert.deepEqual(appearanceFor(prefs, 'new'), { design: 'classic', showNotice: true })
+  assert.deepEqual(appearanceFor(prefs, 'one'), { design: 'a', showNotice: false })
+  assert.deepEqual(appearanceFor(prefs, 'two'), { design: 'c', showNotice: false })
+  assert.deepEqual(appearanceFor(prefs, 'three'), { design: 'classic', showNotice: false })
+  assert.equal(appearanceFor(prefs, 'four').design, 'classic')
+})
+
+test('the register and home view count real answers, not the class scheduling defaults', () => {
+  const [lesson, event] = responses({
+    sessions: [{ key: '1/9' }, { key: '1/16', eventLabel: '交流会' }],
+    monthTeachers: [{ name: 'one', defaultStatus: 'yes' }, { name: 'two' }],
+    attendance: { two: { '1/9': 'maybe_meeting', '1/16': 'yes' } },
+    statusOptions: [{ id: 'maybe_meeting', behavior: 'maybe_meeting' }, { id: 'yes', behavior: 'yes' }],
+  })
+  assert.deepEqual(lesson.totals, { yes: 0, maybe: 1, no: 0, meeting_only: 0, blank: 1 })
+  assert.deepEqual(event.totals, { yes: 1, maybe: 0, no: 1, meeting_only: 0, blank: 0 })
+})
 
 test('an unanswered event is counted as absent even with a present default', () => {
   const options = [{ id: 'yes', behavior: 'yes' }, { id: 'maybe', behavior: 'maybe' }]
