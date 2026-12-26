@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { DEFAULT_TEACHERS, buildSchedule, generateSessions, sessionTypeOptions, teachersForMonth } from './schedule.js'
+import { ALL_CLASSES, DEFAULT_CLASSES, DEFAULT_TEACHERS, buildSchedule, generateSessions, sessionTypeOptions, teachersForMonth } from './schedule.js'
 
 test('a generic event stays open without classes and keeps its own label', () => {
   assert.ok(sessionTypeOptions.some(option => option.value === 'event' && option.label === 'イベント'))
@@ -32,6 +32,55 @@ test('December year-end event stays open without lessons, even with previous ove
 })
 
 const yesStatus = [{ id: 'yes', label: '○', behavior: 'yes' }]
+
+test('January 2027 starts a single weekly joint class, keeping earlier classes and the New Year break', () => {
+  const month = (year, m, rules = {}) => generateSessions(year, m, {}, {}, {}, {}, DEFAULT_CLASSES, ALL_CLASSES, rules)
+  assert.deepEqual(month(2026, 12)[1].requiredClasses, ['きく', 'さくら', 'わかば', '入門'])
+  assert.deepEqual(month(2026, 12)[0].requiredClasses, ['きく', 'さくら', 'わかば', '入門(denji)', '入門(王)'])
+  const january = month(2027, 1)
+  assert.deepEqual(january.filter(s => !s.closed).map(s => s.key), ['1/9', '1/16', '1/23', '1/30'])
+  for (const day of [...january.slice(1), ...month(2027, 2, { wangSplit: false }), ...month(2028, 1)]) {
+    assert.deepEqual(day.requiredClasses, ['きく', 'さくら', 'わかば・入門'])
+  }
+  assert.deepEqual(DEFAULT_CLASSES, ['きく', 'さくら', 'わかば', '入門'])
+})
+
+test('either original qualification is sufficient, but absence, start month and unrelated qualifications still matter', () => {
+  const teachers = [
+    { name: 'A', classes: ['わかば'] },
+    { name: 'B', classes: ['入門'] },
+    { name: 'C', classes: ['さくら'], defaultStatus: 'yes' },
+    { name: 'D', classes: ['入門'], activeFromMonth: '2027-02', defaultStatus: 'yes' },
+  ]
+  const sessions = generateSessions(2027, 1, {}, {}, {}, {}, ['わかば', '入門'], ALL_CLASSES)
+  const result = buildSchedule({ A: { '1/9': 'yes' }, B: { '1/16': 'yes' } }, sessions, teachers, yesStatus, { monthKey: '2027-1' })
+  assert.deepEqual(result[1].assignments, { 'わかば・入門': 'A' })
+  assert.deepEqual(result[2].assignments, { 'わかば・入門': 'B' })
+  assert.deepEqual(result[3].unassignedClasses, ['わかば・入門'])
+  assert.deepEqual(teachersForMonth(teachers, '2026-12')[1].classes, ['入門'])
+  assert.deepEqual(teachersForMonth(teachers, '2027-02')[3].classes, ['わかば・入門'])
+})
+
+test('explicit classes, manual selections and event dates respect the merged slot', () => {
+  const sessions = generateSessions(2027, 1, { '2027-1': { '1/16': 'event' } },
+    { '2027-1': { '1/9': ['わかば', '入門', '特別'], '1/23': [], '1/30': ['わかば・入門'] } },
+    { '2027-1': { '1/9': { 入門: 'A' }, '1/16': { 入門: 'A' }, '1/23': { 'わかば・入門': 'B' }, '1/30': { 'わかば・入門': 'B' } } },
+    {}, DEFAULT_CLASSES, [...ALL_CLASSES, '特別'])
+  const result = buildSchedule({}, sessions, [], yesStatus)
+  assert.deepEqual(result[1].requiredClasses, ['わかば・入門', '特別'])
+  assert.deepEqual(result[1].assignments, { 'わかば・入門': 'A' })
+  assert.deepEqual(result[2].assignments, {})
+  assert.deepEqual(result[3].assignments, {})
+  assert.deepEqual(result[4].assignments, { 'わかば・入門': 'B' })
+})
+
+test('changing joint eligibility or defaults does not modify earlier qualifications or individual classes', () => {
+  const teachers = [{ name: 'A', classes: ['入門'], combinedClassEligible: false }, { name: 'B', classes: [], combinedClassEligible: true }]
+  assert.deepEqual(teachersForMonth(teachers, '2027-1').map(t => t.classes), [[], ['わかば・入門']])
+  assert.deepEqual(teachersForMonth(teachers, '2026-12').map(t => t.classes), [['入門'], []])
+  const sessions = generateSessions(2027, 2, {}, {}, {}, {}, DEFAULT_CLASSES, ALL_CLASSES, { combinedClassOpen: false })
+  assert.deepEqual(sessions[0].requiredClasses, ['きく', 'さくら'])
+})
 
 function session(key, manualAssignments = {}) {
   return {

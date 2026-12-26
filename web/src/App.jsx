@@ -6,7 +6,7 @@ import AdminView from './AdminView'
 import { AttendanceView as NewAttendanceView, AttendanceStatsView as NewAttendanceStatsView } from './AttendanceViews'
 import RotationViews from './RotationViews'
 import { ReportView, CollabViewNew } from './WritingViews'
-import { readMonth, reportSyncLabel, rosterAttendanceBehavior } from './plannerView'
+import { previousReports, readMonth, reportSyncLabel, rosterAttendanceBehavior, studentCountFor } from './plannerView'
 import '@fontsource/noto-sans-jp/400.css'
 import '@fontsource/noto-sans-jp/700.css'
 import waonIcon1 from './assets/brand-icons/waon-icon-1.webp'
@@ -18,12 +18,18 @@ import waonIcon6 from './assets/brand-icons/waon-icon-6.webp'
 import {
   ALL_CLASSES,
   BEHAVIORS,
+  COMBINED_CLASS,
   DEFAULT_CLASSES,
   DEFAULT_STATUS_OPTIONS,
   DEFAULT_TEACHERS,
+  PREVIOUS_CLASSES,
   buildSchedule,
+  classesForMonth,
+  combinedAssignments,
+  combinedClassActive,
   generateSessions,
   sessionTypeOptions,
+  teacherForMonth,
   teachersForMonth,
 } from './schedule'
 import { ROTATION_STATE_ID, supabase } from './supabase'
@@ -1148,8 +1154,8 @@ export default function App() {
   const lessonMailPdfGenerationRef = useRef(0)
 
   const {
-    allClasses,
-    defaultClasses,
+    allClasses: storedClasses,
+    defaultClasses: storedDefaults,
     statusOptions,
     specialRules,
     teachers,
@@ -1171,6 +1177,10 @@ export default function App() {
   } = state
 
   const monthKey = `${year}-${month}`
+  const combined = combinedClassActive(monthKey)
+  const allClasses = classesForMonth(storedClasses, monthKey)
+  const defaultClasses = classesForMonth(storedDefaults, monthKey, specialRules.combinedClassOpen)
+  const settingsTeachers = teachers.map(teacher => teacherForMonth(teacher, monthKey))
   const monthTeachers = teachersForMonth(teachers, monthKey)
   const today = new Date()
   const todayKey = `${today.getMonth() + 1}/${today.getDate()}`
@@ -1209,7 +1219,7 @@ export default function App() {
 
     const archivedAssignments = getArchivedAssignments(
       archivedSchedules?.[targetMonthKey],
-      allClasses,
+      classesForMonth(storedClasses, targetMonthKey),
     )
     return {
       ...sessionManualByMonth,
@@ -1217,11 +1227,16 @@ export default function App() {
     }
   }
 
-  const sessions = generateSessions(year, month, sessionTypesByMonth, sessionClassesByMonth, manualAssignmentsForMonthKey(monthKey), sessionSpecialNotesByMonth, defaultClasses, allClasses, effectiveSpecialRules)
+  function sessionsForMonth(y, m, rules) {
+    return generateSessions(y, m, sessionTypesByMonth, sessionClassesByMonth, manualAssignmentsForMonthKey(rules.monthKey),
+      sessionSpecialNotesByMonth, storedDefaults, storedClasses, rules)
+  }
+
+  const sessions = sessionsForMonth(year, month, effectiveSpecialRules)
 
   let schedule = []
   try {
-    schedule = buildSchedule(attendance, sessions, monthTeachers, statusOptions, effectiveSpecialRules)
+    schedule = buildSchedule(attendance, sessions, teachers, statusOptions, effectiveSpecialRules)
   } catch (error) {
     console.error(error)
   }
@@ -2002,7 +2017,7 @@ export default function App() {
 
   function getSessionClasses(session) {
     if (session.eventLabel || session.closed) return []
-    return sessionClassesByMonth[monthKey]?.[session.key] ?? session.requiredClasses
+    return session.requiredClasses
   }
 
   function setSessionClasses(sessionKey, classes) {
@@ -2051,7 +2066,7 @@ export default function App() {
   }
 
   function getManualAssignment(session, cls) {
-    return sessionManualByMonth[monthKey]?.[session.key]?.[cls]
+    return combined ? session.manualAssignments?.[cls] : sessionManualByMonth[monthKey]?.[session.key]?.[cls]
   }
 
   function setManualAssignment(sessionKey, cls, teacher) {
@@ -2076,7 +2091,8 @@ export default function App() {
     if (!canEditAdmin) return
     setState((s) => {
       const byMonth = { ...(s.sessionManualByMonth[monthKey] ?? {}) }
-      const bySession = { ...(byMonth[sessionKey] ?? {}) }
+      const current = byMonth[sessionKey] ?? {}
+      const bySession = cls === COMBINED_CLASS ? combinedAssignments(current, []) : { ...current }
       if (cls) delete bySession[cls]
       if (!cls || !Object.keys(bySession).length) delete byMonth[sessionKey]
       else byMonth[sessionKey] = bySession
@@ -2105,13 +2121,11 @@ export default function App() {
   }
 
   function getStudentDefault(cls) {
-    return studentDefaults[cls] ?? 0
+    return studentCountFor(cls, studentDefaults)
   }
 
   function getStudentCount(sessionKey, cls) {
-    const override = attendanceCountsByMonth[monthKey]?.[sessionKey]?.students?.[cls]
-    if (override !== undefined) return override
-    return getStudentDefault(cls)
+    return studentCountFor(cls, studentDefaults, attendanceCountsByMonth[monthKey]?.[sessionKey]?.students)
   }
 
   function setStudentCount(sessionKey, cls, count) {
@@ -2120,9 +2134,8 @@ export default function App() {
       const byMonth = { ...(s.attendanceCountsByMonth[monthKey] ?? {}) }
       const bySession = { ...(byMonth[sessionKey] ?? {}) }
       const students = { ...(bySession.students ?? {}) }
-      if (count === (s.studentDefaults[cls] ?? 0)) {
-        delete students[cls]
-      } else {
+      delete students[cls]
+      if (count !== studentCountFor(cls, s.studentDefaults, students)) {
         students[cls] = count
       }
       bySession.students = students
@@ -2205,9 +2218,11 @@ export default function App() {
     setTimeout(() => newClassRef.current?.focus(), 50)
   }
 
-  function renameGlobalClass(idx, newName) {
-    if (!canEditAdmin) return
-    const oldName = allClasses[idx]
+  function renameGlobalClass(visibleIndex, newName) {
+    const oldName = allClasses[visibleIndex]
+    if (!canEditAdmin || oldName === COMBINED_CLASS) return
+    const idx = combined ? storedClasses.indexOf(oldName) : visibleIndex
+    if (idx < 0) return
     setState((s) => ({
       ...s,
       allClasses: s.allClasses.map((c, i) => (i === idx ? newName : c)),
@@ -2222,9 +2237,11 @@ export default function App() {
     }))
   }
 
-  function deleteGlobalClass(idx) {
-    if (!canEditAdmin) return
-    const name = allClasses[idx]
+  function deleteGlobalClass(visibleIndex) {
+    const name = allClasses[visibleIndex]
+    if (!canEditAdmin || name === COMBINED_CLASS) return
+    const idx = combined ? storedClasses.indexOf(name) : visibleIndex
+    if (idx < 0) return
     setState((s) => ({
       ...s,
       allClasses: s.allClasses.filter((_, i) => i !== idx),
@@ -2241,6 +2258,7 @@ export default function App() {
 
   function toggleDefaultClass(cls, enabled) {
     if (!canEditAdmin) return
+    if (cls === COMBINED_CLASS) return setSpecialRule('combinedClassOpen', enabled)
     setState((s) => ({
       ...s,
       defaultClasses: enabled ? s.allClasses.filter((c) => [...s.defaultClasses, cls].includes(c)) : s.defaultClasses.filter((c) => c !== cls),
@@ -2553,6 +2571,7 @@ export default function App() {
 
   function toggleTeacherClass(idx, cls, enabled) {
     if (!canEditAdmin) return
+    if (cls === COMBINED_CLASS) return updateTeacher(idx, 'combinedClassEligible', enabled)
     setState((s) => ({
       ...s,
       teachers: s.teachers.map((t, i) => {
@@ -2686,25 +2705,20 @@ export default function App() {
     return buildLessonReportOptionsForMonth(targetYear, targetMonth)
   }).sort((a, b) => a.dateTimestamp - b.dateTimestamp || a.className.localeCompare(b.className, 'ja'))
   const selectedTimelineIndex = lessonReportTimeline.findIndex((item) => item.monthKey === monthKey && item.id === selectedLessonReportId)
+  const followsIntoJointClass = !combined && PREVIOUS_CLASSES.includes(selectedLessonOption?.className)
   const sameClassTimeline = selectedLessonOption
-    ? lessonReportTimeline.filter((item) => item.className === selectedLessonOption.className)
+    ? lessonReportTimeline.filter(item => item.className === selectedLessonOption.className
+      || (followsIntoJointClass && item.className === COMBINED_CLASS))
     : []
   const selectedSameClassIndex = sameClassTimeline.findIndex((item) => item.monthKey === monthKey && item.id === selectedLessonReportId)
+  const references = previousReports(lessonReportTimeline, lessonReportsByMonth, selectedLessonOption)
   const previousLessonOption = selectedSameClassIndex > 0
     ? sameClassTimeline[selectedSameClassIndex - 1]
-    : (selectedTimelineIndex > 0 ? lessonReportTimeline[selectedTimelineIndex - 1] : null)
+    : selectedLessonOption?.className === COMBINED_CLASS ? references[0]
+      : (selectedTimelineIndex > 0 ? lessonReportTimeline[selectedTimelineIndex - 1] : null)
   const nextLessonOption = selectedSameClassIndex >= 0 && selectedSameClassIndex < sameClassTimeline.length - 1
     ? sameClassTimeline[selectedSameClassIndex + 1]
     : (selectedTimelineIndex >= 0 && selectedTimelineIndex < lessonReportTimeline.length - 1 ? lessonReportTimeline[selectedTimelineIndex + 1] : null)
-  const previousLessonReferenceOption = selectedTimelineIndex > 0 && selectedLessonOption
-    ? [...lessonReportTimeline.slice(0, selectedTimelineIndex)].reverse().find((item) => (
-      item.className === selectedLessonOption.className && lessonReportsByMonth?.[item.monthKey]?.[item.id]
-    ))
-    : null
-  const previousLessonReference = previousLessonReferenceOption ? {
-    ...previousLessonReferenceOption,
-    ...(lessonReportsByMonth?.[previousLessonReferenceOption.monthKey]?.[previousLessonReferenceOption.id] ?? {}),
-  } : null
   const effectiveUiMode = uiMode === 'auto' ? (isMobileViewport ? 'mobile' : 'desktop') : uiMode
   const canUseView = (sections, id) => sections.some((item) => item.id === id && (!item.adminOnly || isAdmin))
   const currentDesktopView = canUseView(navSections, activeView) ? activeView : 'home'
@@ -3118,7 +3132,7 @@ export default function App() {
                 <article key={session.key} className={`session-summary-card ${session.closed ? 'is-muted' : session.meeting ? 'is-info' : ''}`}>
                   <div>
                     <strong>{session.label}</strong>
-                    <span>{session.closed ? 'やすみ' : session.eventLabel || (session.meeting ? '例会' : `${session.weekIndex}週目${session.weekIndex % 2 === 1 ? ' 王週' : ''}`)}</span>
+                    <span>{session.closed ? 'やすみ' : session.eventLabel || (session.meeting ? '例会' : `${session.weekIndex}週目${!combined && session.weekIndex % 2 === 1 ? ' 王週' : ''}`)}</span>
                   </div>
                   <div className="summary-kpis">
                     <span>出席 {session.selectedTeachers.length}</span>
@@ -3159,7 +3173,7 @@ export default function App() {
             </div>
           </div>
           <div className="rule-grid">
-            <div className="rule-card">王週は入門を `入門(denji)` と `入門(王)` に分割できます。</div>
+            <div className="rule-card">{combined ? '2027年1月から、わかばと入門は合同です。' : '王週は入門を `入門(denji)` と `入門(王)` に分割できます。'}</div>
             <div className="rule-card">人数不足時だけ `△` と `△・会議○` が担当候補に入ります。</div>
             <div className="rule-card">担当可能クラスに反する割当は自動では行いません。</div>
           </div>
@@ -3428,7 +3442,9 @@ export default function App() {
           <div className="meaning-list horizontal">
             <div className="meaning-item"><strong>未担当</strong><span>{unassignedCount > 0 ? `${unassignedCount} クラスあります` : '現在ありません'}</span></div>
             <div className="meaning-item"><strong>△追加</strong><span>{schedule.flatMap((s) => s.selectedMaybeTeachers).join('、') || 'なし'}</span></div>
-            <div className="meaning-item"><strong>王週</strong><span>奇数週は入門分割候補です。</span></div>
+            {combined
+              ? <div className="meaning-item"><strong>{COMBINED_CLASS}</strong><span>2027年1月から合同です。</span></div>
+              : <div className="meaning-item"><strong>王週</strong><span>奇数週は入門分割候補です。</span></div>}
             <div className="meaning-item"><strong>安全</strong><span>担当可能クラスに反する割当はしません。</span></div>
           </div>
         </section>
@@ -3460,7 +3476,7 @@ export default function App() {
                 const isOverridden = !!sessionClassesByMonth[monthKey]?.[session.key]
                   || !!sessionManualByMonth[monthKey]?.[session.key]
                   || !!attendanceCountsByMonth[monthKey]?.[session.key]?.students
-                const isWangWeek = session.weekIndex % 2 === 1
+                const isWangWeek = !combined && session.weekIndex % 2 === 1
                 const past = isPast(session.key)
                 const td = isToday(session.key)
                 const counts = getAttendanceCounts(session.key)
@@ -3495,7 +3511,7 @@ export default function App() {
                             {allClasses.map((cls) => (
                               <div key={cls} className="session-class-chip-row">
                                 <ClassChip label={cls} checked={classes.includes(cls)} onChange={(e) => toggleSessionClass(session, cls, e.target.checked)} disabled={!canEditAdmin} />
-                                <select className="manual-teacher-select" value={getManualAssignment(session, cls) ?? ''} onChange={(e) => e.target.value ? setManualAssignment(session.key, cls, e.target.value) : resetManualAssignment(session.key, cls)} disabled={!canEditAdmin}>
+                                <select className="manual-teacher-select" value={getManualAssignment(session, cls) ?? ''} onChange={(e) => e.target.value ? setManualAssignment(session.key, cls, e.target.value) : resetManualAssignment(session.key, cls)} disabled={!canEditAdmin || (cls === COMBINED_CLASS && !classes.includes(cls))}>
                                   <option value="">auto</option>
                                   {monthTeachers.map((teacher) => <option key={teacher.name} value={teacher.name}>{teacher.name}</option>)}
                                 </select>
@@ -3514,10 +3530,12 @@ export default function App() {
           <aside className="panel">
             <h2>特殊ルール</h2>
             <div className="special-rules-list">
-              <div className="special-rule-row compact">
+              {combined ? <div className="special-rule-row compact">
+                <div><strong>{COMBINED_CLASS}</strong><p>どちらかを担当できる先生が合同クラスを担当します。</p></div>
+              </div> : <div className="special-rule-row compact">
                 <div><strong>王さんルール</strong><p>奇数週に入門を2クラスへ分割できます。</p></div>
                 <label className="toggle-label"><input type="checkbox" checked={specialRules.wangSplit !== false} onChange={(e) => setSpecialRule('wangSplit', e.target.checked)} disabled={!canEditAdmin} /><span className="toggle-track"><span className="toggle-thumb" /></span></label>
-              </div>
+              </div>}
               <div className="special-rule-row compact">
                 <div><strong>ランダム</strong><p>複数候補からランダムに選びます。</p></div>
                 <div className="special-rule-actions">
@@ -3666,7 +3684,7 @@ export default function App() {
                 </tr>
               </thead>
               <tbody>
-                {teachers.map((teacher, idx) => (
+                {settingsTeachers.map((teacher, idx) => (
                   <tr key={`${teacher.name}-${idx}`}>
                     <td><input value={teacher.name} ref={idx === teachers.length - 1 ? newTeacherRef : null} onChange={(e) => updateTeacher(idx, 'name', e.target.value)} disabled={!canEditAdmin} /></td>
                     <td><input type="checkbox" checked={!!teacher.remote} onChange={(e) => updateTeacher(idx, 'remote', e.target.checked)} disabled={!canEditAdmin} /></td>
@@ -3714,8 +3732,8 @@ export default function App() {
             <div className="edit-list">
               {allClasses.map((cls, idx) => (
                 <div key={idx} className="edit-row">
-                  <input value={cls} ref={idx === allClasses.length - 1 ? newClassRef : null} onChange={(e) => renameGlobalClass(idx, e.target.value)} disabled={!canEditAdmin} />
-                  <button type="button" className="icon-btn danger" onClick={() => deleteGlobalClass(idx)} disabled={!canEditAdmin}>×</button>
+                  <input value={cls} ref={idx === allClasses.length - 1 ? newClassRef : null} onChange={(e) => renameGlobalClass(idx, e.target.value)} disabled={!canEditAdmin || cls === COMBINED_CLASS} />
+                  <button type="button" className="icon-btn danger" onClick={() => deleteGlobalClass(idx)} disabled={!canEditAdmin || cls === COMBINED_CLASS}>×</button>
                 </div>
               ))}
             </div>
@@ -3956,6 +3974,8 @@ export default function App() {
   function moveLessonReportMonth({ year: targetYear, month: targetMonth }) {
     const targetOptions = buildLessonReportOptionsForMonth(targetYear, targetMonth)
     const preferred = targetOptions.find((item) => item.className === selectedLessonOption?.className)
+      ?? (followsIntoJointClass ? targetOptions.find(item => item.className === COMBINED_CLASS) : null)
+      ?? (selectedLessonOption?.className === COMBINED_CLASS ? targetOptions.find(item => PREVIOUS_CLASSES.includes(item.className)) : null)
       ?? targetOptions[0]
     setViewMonth({ year: targetYear, month: targetMonth })
     setActiveLessonReportId(preferred?.id ?? '')
@@ -3980,7 +4000,7 @@ export default function App() {
   }
 
   function LessonReportReference({ compact = false }) {
-    if (!previousLessonReference) {
+    if (!references.length) {
       return (
         <section className={`lesson-reference ${compact ? 'compact' : ''}`}>
           <div className="lesson-reference-head">
@@ -3989,22 +4009,25 @@ export default function App() {
         </section>
       )
     }
-    return (
-      <section className={`lesson-reference ${compact ? 'compact' : ''}`}>
-        <div className="lesson-reference-head">
-          <div>
-            <span>前回の同じクラス</span>
-            <strong>{previousLessonReference.sessionLabel} {previousLessonReference.className}</strong>
+    return references.map(option => {
+      const report = lessonReportsByMonth[option.monthKey][option.id]
+      return (
+        <section key={option.id} className={`lesson-reference ${compact ? 'compact' : ''}`}>
+          <div className="lesson-reference-head">
+            <div>
+              <span>{option.className === selectedLessonOption.className ? '前回の同じクラス' : '合同前の記録'}</span>
+              <strong>{option.sessionLabel} {option.className}</strong>
+            </div>
+            <button type="button" className="ghost-btn" onClick={() => openLessonReportOption(option)}>開く</button>
           </div>
-          <button type="button" className="ghost-btn" onClick={() => openLessonReportOption(previousLessonReferenceOption)}>開く</button>
-        </div>
-        <dl>
-          <div><dt>単元</dt><dd>{previousLessonReference.unit || '未入力'}</dd></div>
-          <div><dt>授業内容</dt><dd>{previousLessonReference.content || '未入力'}</dd></div>
-          <div><dt>申し送り</dt><dd>{previousLessonReference.handoff || '未入力'}</dd></div>
-        </dl>
-      </section>
-    )
+          <dl>
+            <div><dt>単元</dt><dd>{report.unit || '未入力'}</dd></div>
+            <div><dt>授業内容</dt><dd>{report.content || '未入力'}</dd></div>
+            <div><dt>申し送り</dt><dd>{report.handoff || '未入力'}</dd></div>
+          </dl>
+        </section>
+      )
+    })
   }
 
   function LessonReportMailDialog({ report }) {
@@ -4200,21 +4223,11 @@ export default function App() {
     }
     const targetMonthKey = `${targetYear}-${targetMonth}`
     const targetSpecialRules = specialRulesForMonthKey(targetMonthKey)
-    const targetSessions = generateSessions(
-      targetYear,
-      targetMonth,
-      sessionTypesByMonth,
-      sessionClassesByMonth,
-      manualAssignmentsForMonthKey(targetMonthKey),
-      sessionSpecialNotesByMonth,
-      defaultClasses,
-      allClasses,
-      targetSpecialRules,
-    )
+    const targetSessions = sessionsForMonth(targetYear, targetMonth, targetSpecialRules)
     const targetAttendance = attendanceByMonth[targetMonthKey] ?? {}
     let targetSchedule = []
     try {
-      targetSchedule = buildSchedule(targetAttendance, targetSessions, teachersForMonth(teachers, targetMonthKey), statusOptions, targetSpecialRules)
+      targetSchedule = buildSchedule(targetAttendance, targetSessions, teachers, statusOptions, targetSpecialRules)
     } catch (error) {
       console.error(error)
     }
@@ -4587,7 +4600,7 @@ export default function App() {
         {mobileAdminPanel === 'settings' ? (
           <section className="mobile-card-list">
             <h2>先生・クラス設定</h2>
-            {teachers.map((teacher, idx) => (
+            {settingsTeachers.map((teacher, idx) => (
               <article key={`${teacher.name}-mobile`} className="mobile-admin-card">
                 <input value={teacher.name} onChange={(e) => updateTeacher(idx, 'name', e.target.value)} disabled={!canEditAdmin} />
                 <select value={teacher.defaultStatus ?? 'no'} onChange={(e) => updateTeacher(idx, 'defaultStatus', e.target.value)} disabled={!canEditAdmin}>
@@ -4658,7 +4671,7 @@ export default function App() {
         <section className="mobile-card-list">
           <h2>担当可能クラス</h2>
           <div className="mobile-capability-preview">
-            {teachers.slice(0, 6).map((teacher) => (
+            {settingsTeachers.slice(0, 6).map((teacher) => (
               <div key={teacher.name}>
                 <strong>{teacher.name}</strong>
                 <span>{allClasses.map((cls) => `${teacher.classes.includes(cls) ? '○' : '-'} ${cls}`).join('  ')}</span>
@@ -4866,7 +4879,7 @@ export default function App() {
               attendance, statusOptions, nextDateKey, todayDate, dateForSession, getAttendanceCounts,
               allClasses, sessionClassesByMonth, sessionManualByMonth, attendanceCountsByMonth, setSessionType,
               getSessionClasses, toggleSessionClass, resetSessionClasses, getManualAssignment, setManualAssignment,
-              resetManualAssignment, setSessionSpecialNote, getStudentCount, setStudentCount, specialRules,
+              resetManualAssignment, setSessionSpecialNote, getStudentCount, setStudentCount, specialRules, combined,
               setSpecialRule, rerollRandomAssignments, copyLineText, exportMonthTable, exportHtmlTable,
               openScheduleMailPanel, unlockMonth, finalizeMonth, exportMessage,
             }} />
@@ -4891,7 +4904,7 @@ export default function App() {
           </>
         case 'settings':
           return <AdminView {...{
-            schedule, scheduleTypeLabel, getAttendanceCounts, teachers, identity, statusOptions, allClasses, defaultClasses,
+            schedule, scheduleTypeLabel, getAttendanceCounts, teachers: settingsTeachers, identity, statusOptions, allClasses, defaultClasses,
             canEditAdmin, newTeacherRef, updateTeacher, setTeacherMonthlyLimit, toggleTeacherClass, addTeacher,
             deleteTeacher, moveTeacher, newClassRef, renameGlobalClass, addGlobalClass, deleteGlobalClass,
             toggleDefaultClass, getStudentDefault, setStudentDefault, updateStatusOption, addStatusOption,

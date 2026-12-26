@@ -13,6 +13,33 @@ export const DEFAULT_TEACHERS = [
   { name: 'インシカン', remote: false, skipMeeting: false, defaultStatus: 'no', activeFromMonth: '2026-12', classes: ['入門'] },
 ]
 
+export const COMBINED_CLASS = 'わかば・入門'
+export const PREVIOUS_CLASSES = ['わかば', '入門']
+const mergedNames = [...PREVIOUS_CLASSES, '入門(denji)', '入門(王)', COMBINED_CLASS]
+
+export function combinedClassActive(monthKey) {
+  const [year, month] = monthKey.split('-').map(Number)
+  return year * 12 + month >= 2027 * 12 + 1
+}
+
+// Project the shared catalogue for the requested month, never rewrite past rosters.
+export function classesForMonth(classes, monthKey, combinedEnabled) {
+  if (!combinedClassActive(monthKey)) return classes
+  const result = []
+  for (const cls of classes) {
+    if (!mergedNames.includes(cls)) result.push(cls)
+    else if (combinedEnabled !== false && !result.includes(COMBINED_CLASS)) result.push(COMBINED_CLASS)
+  }
+  if (combinedEnabled && !result.includes(COMBINED_CLASS)) result.push(COMBINED_CLASS)
+  return result
+}
+
+export function teacherForMonth(teacher, monthKey) {
+  if (!combinedClassActive(monthKey)) return teacher
+  const eligible = teacher.combinedClassEligible ?? teacher.classes.some(cls => PREVIOUS_CLASSES.includes(cls) || cls === COMBINED_CLASS)
+  return { ...teacher, classes: classesForMonth(teacher.classes, monthKey, eligible) }
+}
+
 export function teachersForMonth(teachers, monthKey) {
   const [year, month] = String(monthKey).split('-').map(Number)
   const target = year * 12 + month
@@ -20,7 +47,7 @@ export function teachersForMonth(teachers, monthKey) {
     if (!teacher.activeFromMonth) return true
     const [startYear, startMonth] = String(teacher.activeFromMonth).split('-').map(Number)
     return target >= startYear * 12 + startMonth
-  })
+  }).map(teacher => teacherForMonth(teacher, monthKey))
 }
 
 // status.behavior controls scheduling logic; label is user-facing display text
@@ -87,6 +114,17 @@ const calendarDefaults = {
     '12/19': 'social',
     '12/26': 'holiday',
   },
+  '2027-1': { '1/2': 'holiday' },
+}
+
+export function combinedAssignments(manual, requiredClasses) {
+  const result = { ...manual }
+  const previous = new Set(mergedNames.map(cls => manual[cls]).filter(Boolean))
+  for (const cls of mergedNames) delete result[cls]
+  // Only carry an old selection over when there is one unambiguous teacher.
+  const teacher = manual[COMBINED_CLASS] ?? (previous.size === 1 ? [...previous][0] : null)
+  if (teacher && requiredClasses.includes(COMBINED_CLASS)) result[COMBINED_CLASS] = teacher
+  return result
 }
 
 export function generateSessions(year, month, sessionTypesByMonth, sessionClassesByMonth, sessionManualByMonth = {}, sessionSpecialNotesByMonth = {}, defaultClasses, allClasses, specialRules = {}) {
@@ -96,23 +134,30 @@ export function generateSessions(year, month, sessionTypesByMonth, sessionClasse
   const classMap = sessionClassesByMonth[monthKey] ?? {}
   const manualMap = sessionManualByMonth[monthKey] ?? {}
   const specialNotesMap = sessionSpecialNotesByMonth[monthKey] ?? {}
+  const combined = combinedClassActive(monthKey)
+  const defaults = classesForMonth(defaultClasses, monthKey, specialRules.combinedClassOpen)
 
   return getSaturdaysInMonth(year, month).map((date, index) => {
     const key       = `${month}/${date.getDate()}`
     const type      = typeMap[key] ?? calendarDefaults[monthKey]?.[key] ?? (month === 4 ? 'meeting' : 'normal')
     const eventLabel = Object.hasOwn(eventLabels, type) ? eventLabels[type] : ''
     const weekIndex = index + 1
+    const requiredClasses = eventLabel || type === 'holiday' ? []
+      : classMap[key] ? classesForMonth(classMap[key], monthKey)
+        : smartDefault(weekIndex, defaults, allClasses, !combined && wangSplit)
+    const manual = manualMap[key] ?? {}
     return {
       key,
+      monthKey,
       label: key,
       weekIndex,
       type,
       eventLabel,
       meeting: type === 'meeting',
       closed:  type === 'holiday',
-      requiredClasses: eventLabel ? [] : classMap[key] ?? smartDefault(weekIndex, defaultClasses, allClasses, wangSplit),
+      requiredClasses,
       classesOverridden: !!classMap[key],
-      manualAssignments: manualMap[key] ?? {},
+      manualAssignments: combined ? combinedAssignments(manual, requiredClasses) : manual,
       specialNote: specialNotesMap[key] ?? '',
     }
   })
@@ -340,8 +385,9 @@ function optimizeConsecutiveClasses(schedule, classRules) {
 }
 
 export function buildSchedule(attendanceByTeacher, sessions, allTeachers, statusOptions, specialRules = {}) {
-  const teachers = specialRules.monthKey
-    ? teachersForMonth(allTeachers, specialRules.monthKey)
+  const monthKey = specialRules.monthKey ?? sessions[0]?.monthKey
+  const teachers = monthKey
+    ? teachersForMonth(allTeachers, monthKey)
     : allTeachers
   const classRules = buildClassRules(teachers)
   // Map status id → behavior; unknown ids treated as 'no'

@@ -1,6 +1,33 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appearanceFor, readMonth, stepMonth, reportSyncLabel, responses, rosterAttendanceBehavior } from './plannerView.js'
+import { appearanceFor, previousReports, readMonth, stepMonth, reportSyncLabel, responses, rosterAttendanceBehavior, studentCountFor } from './plannerView.js'
+
+test('a merged headcount uses the two old values only until the combined value is set, including zero', () => {
+  const defaults = { わかば: 2, 入門: 3 }
+  const combined = 'わかば・入門'
+  assert.equal(studentCountFor(combined, defaults), 5)
+  assert.equal(studentCountFor(combined, defaults, { 入門: 4 }), 6)
+  assert.equal(studentCountFor(combined, { ...defaults, [combined]: 7 }), 7)
+  assert.equal(studentCountFor(combined, defaults, { 入門: 4, [combined]: 0 }), 0)
+  assert.equal(studentCountFor('入門', defaults, { [combined]: 7 }), 3)
+})
+
+test('joint class handoff shows the last saved notes of each old class until a joint report is saved', () => {
+  const reports = { '2026-12': { a: {}, b: {}, c: {} }, '2027-1': {} }
+  const timeline = [
+    { id: 'a', dateTimestamp: 1, className: 'わかば', monthKey: '2026-12' },
+    { id: 'b', dateTimestamp: 2, className: 'わかば', monthKey: '2026-12' },
+    { id: 'c', dateTimestamp: 2, className: '入門', monthKey: '2026-12' },
+    { id: 'd', dateTimestamp: 3, className: 'わかば・入門', monthKey: '2027-1' },
+    { id: 'e', dateTimestamp: 4, className: 'わかば・入門', monthKey: '2027-1' },
+  ]
+  const previous = index => previousReports(timeline, reports, timeline[index]).map(item => item.id)
+  assert.deepEqual(previous(1), ['a'])
+  assert.deepEqual(previous(3), ['b', 'c'])
+  reports['2027-1'].d = {}
+  assert.deepEqual(previous(4), ['d'])
+  assert.deepEqual(previous(3), ['b', 'c'])
+})
 
 test('the original design is the default and each teacher chooses independently', () => {
   const prefs = { one: 'a', two: 'c', three: 'classic', four: 'invalid' }

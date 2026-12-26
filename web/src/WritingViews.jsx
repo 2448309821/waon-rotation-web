@@ -4,6 +4,7 @@ import {
   FileText, Flower, Flower2, Mail, NotepadText, PenLine, Pin, Plus,
   Send, Sprout, Star, StickyNote, Trash2, UsersRound,
 } from 'lucide-react'
+import { previousReports } from './plannerView'
 import './writing-views.css'
 
 function ClassMark({ name }) {
@@ -65,8 +66,7 @@ function ReportOverview({
   const summary = focus || group?.items[0]
   const getRecord = option => option && lessonReportsByMonth?.[option.monthKey]?.[option.id]
   const draft = getRecord(focus)
-  const previous = summary && [...lessonReportTimeline].reverse().find(option =>
-    option.dateTimestamp < summary.dateTimestamp && option.className === summary.className && getRecord(option))
+  const references = previousReports(lessonReportTimeline, lessonReportsByMonth, summary)
   const archive = <button type="button" className="wr-link" onClick={showSaved}>保存済み<ChevronRight size={16} /></button>
   const journal = design === 'c'
   const personal = <section>
@@ -110,13 +110,13 @@ function ReportOverview({
   return <div className="wr-cols">
     {journal ? lessons : personal}
     <div>{journal ? personal : lessons}
-      {previous && <>
+      {references.length > 0 && <>
         <div className="wr-heading"><h2>前回の申し送り</h2></div>
-        <div className="wr-box wr-section">
+        {references.map(previous => <div key={previous.id} className="wr-box wr-section">
           <small>{previous.sessionLabel}　{previous.className}　/　{previous.teacherName}</small>
           <p className="wr-clip">{getRecord(previous).handoff || '申し送りはありません。'}</p>
           <button type="button" className="wr-link" onClick={() => onOpen(previous, 'review')}>記録を見る<ChevronRight size={16} /></button>
-        </div>
+        </div>)}
       </>}
     </div>
   </div>

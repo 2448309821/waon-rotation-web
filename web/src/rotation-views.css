@@ -256,7 +256,7 @@
   }
   .rotation-new .rv-types { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-@container rv-editor (max-width: 21rem) {
+@container rv-editor (max-width: 25rem) {
   .rotation-new .rv-field { grid-template-columns: minmax(0, 1fr) minmax(110px, 1fr); }
   .rotation-new .rv-field select { grid-row: 2; grid-column: 1 / -1; }
   .rotation-new .rv-field.rv-labels span:nth-child(2) { display: none; }

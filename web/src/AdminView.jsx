@@ -3,7 +3,7 @@ import {
   Archive, ArrowDown, ArrowUp, BookOpen, CalendarDays, ChartColumn, Check, ChevronLeft, ChevronRight,
   Database, Download, Minus, Pencil, Plus, SlidersHorizontal, Trash2, UsersRound,
 } from 'lucide-react'
-import { BEHAVIORS, DEFAULT_STATUS_OPTIONS } from './schedule'
+import { BEHAVIORS, COMBINED_CLASS, DEFAULT_STATUS_OPTIONS } from './schedule'
 
 const sections = {
   teachers: ['先生の担当クラス', UsersRound],
@@ -64,7 +64,7 @@ function Classes({ allClasses, defaultClasses, canEditAdmin, newClassRef, rename
     <div className="ed-list">
       {allClasses.map((cls, i) => <fieldset key={i} className="ed-controls" disabled={!canEditAdmin}>
         <label>クラス名<input ref={i === allClasses.length - 1 ? newClassRef : null}
-          value={cls} onChange={e => renameGlobalClass(i, e.target.value)}/></label>
+          value={cls} disabled={cls === COMBINED_CLASS} onChange={e => renameGlobalClass(i, e.target.value)}/></label>
         <label><input type="checkbox" checked={defaultClasses.includes(cls)}
           onChange={e => toggleDefaultClass(cls, e.target.checked)} />通常開講</label>
         <span>学習者
@@ -73,7 +73,7 @@ function Classes({ allClasses, defaultClasses, canEditAdmin, newClassRef, rename
           <strong>{getStudentDefault(cls)}</strong>
           <Tool label={cls + 'の人数を増やす'} icon={Plus} onClick={() => setStudentDefault(cls, getStudentDefault(cls) + 1)} />
         </span>
-        <Tool label={cls + 'を削除'} icon={Trash2} className="ed-vacant"
+        <Tool label={cls + 'を削除'} icon={Trash2} className="ed-vacant" disabled={cls === COMBINED_CLASS}
           onClick={() => window.confirm(cls + 'をクラス一覧と各回の設定から削除しますか？') && deleteGlobalClass(i)} />
       </fieldset>)}
     </div>

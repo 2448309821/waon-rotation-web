@@ -1,3 +1,23 @@
+import { COMBINED_CLASS, PREVIOUS_CLASSES, combinedClassActive } from './schedule.js'
+
+export function studentCountFor(cls, defaults, students = {}) {
+  if (students[cls] != null) return students[cls]
+  if (cls !== COMBINED_CLASS) return defaults[cls] ?? 0
+  if (defaults[cls] != null && !PREVIOUS_CLASSES.some(name => students[name] != null)) return defaults[cls]
+  return PREVIOUS_CLASSES.reduce((sum, name) => sum + (students[name] ?? defaults[name] ?? 0), 0)
+}
+
+export function previousReports(timeline, reports, selected) {
+  if (!selected) return []
+  const saved = timeline.filter(item => item.dateTimestamp < selected.dateTimestamp && reports[item.monthKey]?.[item.id]).reverse()
+  const last = saved.find(item => item.className === selected.className)
+  if (last) return [last]
+  if (selected.className !== COMBINED_CLASS) return []
+  return PREVIOUS_CLASSES.map(name =>
+    saved.find(item => item.className === name && !combinedClassActive(item.monthKey))
+  ).filter(Boolean)
+}
+
 export function readMonth(value, today = new Date()) {
   if (/^(20[2-3]\d|2040)-(0[1-9]|1[0-2])$/.test(value)) {
     const [year, month] = value.split('-').map(Number)

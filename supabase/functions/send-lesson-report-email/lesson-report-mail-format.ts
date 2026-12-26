@@ -55,17 +55,19 @@ function isSeparatorRow(cells: string[]) {
   return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell))
 }
 
-function findAssignedTeacher(markdown: string, sessionKey: string, className: string) {
+function findAssignedTeacher(markdown: string, sessionKey: string, className: string, year: number) {
   const rows = String(markdown || '').split(/\r?\n/)
     .filter((line) => /^\s*\|.*\|\s*$/.test(line))
     .map(parseMarkdownRow)
     .filter((cells) => !isSeparatorRow(cells))
   const dateColumn = rows[0]?.findIndex((cell) => cell === sessionKey) ?? -1
   if (dateColumn < 1) return ''
+  // From January 2027 the middle dot in わかば・入門 belongs to the class name.
+  const separator = year >= 2027 ? /[\s/、]+/ : /[\s/、・]+/
   for (const row of rows.slice(1)) {
     if (!row[0] || ['特別連絡', '未担当', '区分'].includes(row[0])) continue
     const assigned = row[dateColumn] || ''
-    if (assigned === className || assigned.split(/[\s/、・]+/).includes(className)) return row[0]
+    if (assigned === className || assigned.split(separator).includes(className)) return row[0]
   }
   return ''
 }
@@ -102,7 +104,7 @@ export function resolveLessonReport(state: LessonReportState, monthKey: string, 
   if (!raw || typeof raw !== 'object') throw new Error('report_not_saved')
   const className = String(raw.className || idClassName).trim()
   const archive = String(state.archivedSchedules?.[monthKey]?.markdown || '')
-  const teacherName = String(raw.teacherName || findAssignedTeacher(archive, sessionKey, className)).trim()
+  const teacherName = String(raw.teacherName || findAssignedTeacher(archive, sessionKey, className, year)).trim()
   const teacherNames = new Set((Array.isArray(state.teachers) ? state.teachers : []).map((teacher) => String(teacher?.name || '')))
   if (!teacherName || !teacherNames.has(teacherName)) throw new Error('report_teacher_unavailable')
   const content = String(raw.content || '').trim()

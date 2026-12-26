@@ -176,7 +176,8 @@ function MonthOverview({ model }) {
     <details className="rv-notes">
       <summary>計算メモ</summary>
       <p>△追加：{added.map(day => day.label + ' ' + day.selectedMaybeTeachers.join('、')).join(' / ') || 'なし'}</p>
-      <p>王さんルール：{model.specialRules.wangSplit !== false ? '奇数週に入門を分割' : '分割なし'}</p>
+      {model.combined ? <p>わかばと入門は2027年1月から合同です。</p>
+        : <p>王さんルール：{model.specialRules.wangSplit !== false ? '奇数週に入門を分割' : '分割なし'}</p>}
       <p>自動割当は担当可能クラスに限定</p>
     </details>
   </section>
@@ -262,11 +263,11 @@ function RuleSettings({ model }) {
   const { specialRules, canEditAdmin, setSpecialRule, rerollRandomAssignments } = model
   return <details className="rv-notes">
     <summary>特殊ルール</summary>
-    <label className="rv-row">
+    {model.combined ? <p>わかば・入門：どちらかを担当できる先生が合同クラスを担当します。</p> : <label className="rv-row">
       <input type="checkbox" checked={specialRules.wangSplit !== false} disabled={!canEditAdmin}
         onChange={event => setSpecialRule('wangSplit', event.target.checked)} />
       王さんルール（奇数週に入門を分割）
-    </label>
+    </label>}
     <div className="rv-row">
       <label className="rv-grow">
         <input type="checkbox" checked={specialRules.random === true} disabled={!canEditAdmin}
@@ -336,7 +337,7 @@ function SessionSettings({ model }) {
     if (window.confirm(day.label + 'の開講クラス、手動担当、学習者数を初期値に戻しますか？')) resetSessionClasses(day.key)
   }
   return <section className="rv-editor">
-    <Heading action={<span>{day.weekIndex}週目{day.weekIndex % 2 === 1 && model.specialRules.wangSplit !== false && '（王週）'}</span>}>
+    <Heading action={<span>{day.weekIndex}週目{!model.combined && day.weekIndex % 2 === 1 && model.specialRules.wangSplit !== false && '（王週）'}</span>}>
       {dayTitle}
     </Heading>
     <div className="rv-types" role="group" aria-label="開催の種類">
