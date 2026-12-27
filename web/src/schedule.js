@@ -1,3 +1,5 @@
+import { planMonthlyRoster } from './monthlyRoster.js'
+
 export const ALL_CLASSES = ['きく', 'さくら', 'わかば', '入門', '入門(denji)', '入門(王)']
 export const DEFAULT_CLASSES = ['きく', 'さくら', 'わかば', '入門']
 
@@ -394,11 +396,34 @@ export function buildSchedule(attendanceByTeacher, sessions, allTeachers, status
   const behaviorOf = Object.fromEntries(statusOptions.map(o => [o.id, o.behavior]))
   const random = specialRules.random === true
   const avoidRepeatedClasses = specialRules.avoidRepeatedClasses === true
-  const seed = specialRules.randomSeed ?? `${Date.now().toString(36)}`
+  const seed = specialRules.randomSeed ?? monthKey ?? 'rotation'
   const assignmentCounts = {}
   const classAssignmentCounts = {}
   let previousAssignments = {}
 
+  const lessonDays = sessions.filter(session => !session.closed && !session.eventLabel)
+  const days = lessonDays.map((session, index) => {
+    const fixed = new Set(Object.values(session.manualAssignments ?? {}))
+    const classes = (session.requiredClasses ?? []).filter(cls => !Object.hasOwn(session.manualAssignments ?? {}, cls))
+    const status = t => behaviorOf[attendanceByTeacher[t.name]?.[session.key] ?? t.defaultStatus ?? 'no']
+    const candidates = []
+    for (const teacher of teachers) {
+      if (fixed.has(teacher.name)) continue
+      const behavior = status(teacher)
+      if (['yes', 'maybe', 'maybe_meeting'].includes(behavior)) {
+        candidates.push({ teacher, maybe: behavior !== 'yes' })
+      }
+    }
+    return { session, index, fixed, classes, candidates, status }
+  })
+  // Keep historical and locked schedules on their original selection rules.
+  const balance = specialRules.optimizeRepeats !== false &&
+    (!monthKey || Number(monthKey.split('-')[0]) >= 2027)
+  const monthPlan = balance ? planMonthlyRoster(
+    days, teachers.map(t => ({ name: t.name, limit: monthlyLimitOf(t) })),
+    random ? seededRandom(`${seed}:roster`) : null,
+  ) : null
+  const bySession = new Map(days.map(day => [day.session, day]))
   const schedule = sessions.map(session => {
     if (session.closed || session.eventLabel) {
       return {
@@ -411,26 +436,34 @@ export function buildSchedule(attendanceByTeacher, sessions, allTeachers, status
     }
 
     const manualAssignments = session.manualAssignments ?? {}
-    const manuallyAssignedTeachers = new Set(Object.values(manualAssignments))
     const requiredClasses = session.requiredClasses ?? []
 
     // Apply manual assignments first
     let assignments = { ...manualAssignments }
-    const manuallyAssignedClasses = Object.keys(manualAssignments)
-    const remainingClasses = requiredClasses.filter(c => !manuallyAssignedClasses.includes(c))
-
-    // Resolve each teacher's effective status for this session
-    const getStatus = t =>
-      attendanceByTeacher[t.name]?.[session.key] ?? t.defaultStatus ?? 'no'
-
-    const yesTeachers            = teachers.filter(t => behaviorOf[getStatus(t)] === 'yes' && !manuallyAssignedTeachers.has(t.name))
-    const maybeTeachers          = teachers.filter(t => ['maybe', 'maybe_meeting'].includes(behaviorOf[getStatus(t)]) && !manuallyAssignedTeachers.has(t.name))
-    const meetingOnlyTeachers    = teachers.filter(t => behaviorOf[getStatus(t)] === 'meeting_only')
-    const maybeMeetingTeachers   = teachers.filter(t => behaviorOf[getStatus(t)] === 'maybe_meeting')
+    const { classes: remainingClasses, candidates, status } = bySession.get(session)
+    const yesTeachers = candidates.filter(c => !c.maybe).map(c => c.teacher)
+    const maybeTeachers = candidates.filter(c => c.maybe).map(c => c.teacher)
+    const meetingOnlyTeachers = teachers.filter(t => status(t) === 'meeting_only')
+    const maybeMeetingTeachers = teachers.filter(t => status(t) === 'maybe_meeting')
 
     const sessionSeed = `${seed}:${session.key}:${remainingClasses.join('|')}`
     let selectedMaybeTeachers = []
-    let autoAssignments = remainingClasses.length > 0 ? tryAssignWithinMonthlyLimit(yesTeachers, remainingClasses, classRules, teachers, session.meeting, random, `${sessionSeed}:yes:within-limit`, assignmentCounts, classAssignmentCounts, previousAssignments) : {}
+    let autoAssignments
+    if (monthPlan) {
+      const planned = monthPlan.get(session)
+      const names = new Set(Object.values(planned))
+      const chosen = teachers.filter(t => names.has(t.name))
+      const filled = remainingClasses.filter(cls => Object.hasOwn(planned, cls))
+      selectedMaybeTeachers = maybeTeachers.filter(t => names.has(t.name))
+      // Rotate classes within the globally selected roster, never changing
+      // who teaches. Avoid factorial enumeration on large custom timetables.
+      autoAssignments = filled.length > 6 ? planned : tryAssign(
+        chosen, filled, classRules, teachers, session.meeting, random, sessionSeed,
+        assignmentCounts, classAssignmentCounts, previousAssignments,
+      ) ?? planned
+    } else {
+      autoAssignments = remainingClasses.length > 0 ? tryAssignWithinMonthlyLimit(yesTeachers, remainingClasses, classRules, teachers, session.meeting, random, `${sessionSeed}:yes:within-limit`, assignmentCounts, classAssignmentCounts, previousAssignments) : {}
+    }
 
     if (!autoAssignments) {
       const sortedMaybe = [...maybeTeachers].sort((a, b) => comparePriority(a, b, teachers, session.meeting))
@@ -465,7 +498,6 @@ export function buildSchedule(attendanceByTeacher, sessions, allTeachers, status
     assignments = { ...assignments, ...autoAssignments }
 
     let usedClasses = [...requiredClasses]
-    let unassignedClasses = []
     const notes = []
 
     if (!autoAssignments && remainingClasses.length > 0) {
@@ -480,9 +512,11 @@ export function buildSchedule(attendanceByTeacher, sessions, allTeachers, status
         ?? tryAssign(pool, usedClasses, classRules, teachers, session.meeting, random, `${sessionSeed}:fallback`, assignmentCounts, classAssignmentCounts, previousAssignments)
         ?? {}
       assignments = { ...assignments, ...autoAssignments }
-      unassignedClasses = remainingClasses.filter(c => !usedClasses.includes(c))
-      if (unassignedClasses.length > 0)
-        notes.push(`人数不足のため未定: ${unassignedClasses.join('、')}`)
+    }
+    const unassignedClasses = remainingClasses.filter(c => !Object.hasOwn(assignments, c))
+    if (unassignedClasses.length > 0) {
+      usedClasses = usedClasses.filter(c => !unassignedClasses.includes(c))
+      notes.push(`人数不足のため未定: ${unassignedClasses.join('、')}`)
     }
 
     const teacherNames = teachers.map(t => t.name)

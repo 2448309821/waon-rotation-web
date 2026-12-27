@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ALL_CLASSES, DEFAULT_CLASSES, DEFAULT_TEACHERS, buildSchedule, generateSessions, sessionTypeOptions, teachersForMonth } from './schedule.js'
+import { ALL_CLASSES, DEFAULT_CLASSES, DEFAULT_STATUS_OPTIONS, DEFAULT_TEACHERS, buildSchedule, generateSessions, sessionTypeOptions, teachersForMonth } from './schedule.js'
 
 test('a generic event stays open without classes and keeps its own label', () => {
   assert.ok(sessionTypeOptions.some(option => option.value === 'event' && option.label === 'イベント'))
@@ -235,4 +235,82 @@ test('a December joiner is absent from earlier months and waits for declared att
   assert.deepEqual(buildSchedule({ New: { '12/5': 'yes' } }, [lesson], teachers, statuses, { monthKey: '2026-11' })[0].assignments, {})
   assert.deepEqual(buildSchedule({}, [lesson], teachers, statuses, { monthKey: '2026-12' })[0].assignments, {})
   assert.deepEqual(buildSchedule({ New: { '12/5': 'yes' } }, [lesson], teachers, statuses, { monthKey: '2026-12' })[0].assignments, { 入門: 'New' })
+})
+
+test('monthly planning covers teachers with limited availability across seeds', () => {
+  const teachers = [
+    { name: 'A', classes: ['K', 'S'], defaultStatus: 'yes' },
+    { name: 'B', classes: ['K'], defaultStatus: 'no' },
+    { name: 'C', classes: ['S'], defaultStatus: 'yes', maxMonthlyAssignments: 2 },
+    { name: 'D', classes: ['S'], defaultStatus: 'yes' },
+    { name: 'E', classes: ['S'], defaultStatus: 'no' },
+  ]
+  const days = ['a', 'b', 'c'].map(key => ({ key, requiredClasses: ['K', 'S'] }))
+  const attendance = { B: { b: 'yes' }, E: { a: 'yes' } }
+  const run = (randomSeed, options = {}) => buildSchedule(attendance, days, teachers, DEFAULT_STATUS_OPTIONS, {
+    random: true, randomSeed, monthKey: '2027-1', avoidRepeatedClasses: true, ...options,
+  })
+  const variants = new Set()
+  for (let i = 0; i < 24; i++) {
+    const plan = run(String(i))
+    const loads = teachers.map(t => plan.filter(day => day.selectedTeachers.includes(t.name)).length)
+    assert.deepEqual(loads.sort(), [1, 1, 1, 1, 2])
+    assert.deepEqual(plan.map(day => day.assignments.K), ['A', 'B', 'A'])
+    assert.deepEqual(plan.flatMap(day => day.unassignedClasses), [])
+    assert.equal(plan[0].assignments.S, 'E')
+    variants.add(JSON.stringify(plan.map(day => day.assignments)))
+  }
+  assert.ok(variants.size > 1)
+  assert.deepEqual(run('repeat'), run('repeat'))
+  assert.equal(run('fixed', { random: false })[0].assignments.S, 'E')
+  // Legacy selection misses the single opportunity of the last teacher.
+  assert.equal(run('0', { optimizeRepeats: false }).some(day => day.selectedTeachers.includes('E')), false)
+})
+
+test('a flexible teacher leaves a scarce opportunity to someone available only once', () => {
+  const teachers = ['A', 'B', 'C'].map(name => ({ name, classes: ['X'], defaultStatus: 'yes' }))
+  const days = ['a', 'b', 'c'].map(key => ({ key, requiredClasses: ['X'] }))
+  const result = buildSchedule({ B: { b: 'no', c: 'no' }, C: { c: 'no' } }, days, teachers, yesStatus)
+  assert.deepEqual(result.map(day => day.assignments.X), ['B', 'C', 'A'])
+})
+
+test('future manual work reserves monthly capacity, and only actual substitutes are reported', () => {
+  const teachers = [
+    { name: 'A', classes: ['X'], maxMonthlyAssignments: 1, defaultStatus: 'yes' },
+    { name: 'B', classes: ['X'], defaultStatus: 'maybe_meeting' },
+    { name: 'C', classes: ['Y'], defaultStatus: 'maybe_meeting' },
+    { name: 'D', classes: ['Y'], defaultStatus: 'yes' },
+    { name: 'E', classes: ['Z'], defaultStatus: 'meeting_only' },
+  ]
+  const first = { ...session('a'), meeting: true, requiredClasses: ['X', 'Y', 'Z'] }
+  const last = { ...session('b', { X: 'A' }), requiredClasses: ['X'] }
+  const [a, b] = buildSchedule({}, [first, last], teachers, DEFAULT_STATUS_OPTIONS)
+  assert.deepEqual(a.assignments, { X: 'B', Y: 'D' })
+  assert.deepEqual(a.selectedMaybeTeachers, ['B'])
+  assert.deepEqual(a.maybeMeetingTeachers, ['C'])
+  assert.deepEqual(a.unassignedClasses, ['Z'])
+  assert.deepEqual(b.assignments, { X: 'A' })
+  assert.deepEqual(b.notes, ['手動設定あり'])
+  const fallback = buildSchedule({ B: { a: 'no' } }, [first, last], teachers, DEFAULT_STATUS_OPTIONS)
+  assert.equal(fallback[0].assignments.X, 'A')
+  assert.ok(fallback[1].notes.includes('月上限超過: A'))
+})
+
+test('consecutive teaching is avoided even when teachers could switch classes', () => {
+  const classes = ['W', 'X', 'Y', 'Z']
+  const teachers = [...'ABCDEFGHI'].map(name => ({ name, classes, defaultStatus: 'yes' }))
+  const days = [...'12345'].map(key => ({ key, requiredClasses: classes }))
+  const plan = buildSchedule({}, days, teachers, yesStatus, { random: true, randomSeed: 'rotation' })
+  for (const [i, day] of plan.entries()) {
+    assert.equal(day.selectedTeachers.length, 4)
+    assert.ok(day.selectedTeachers.every(name => !plan[i - 1]?.selectedTeachers.includes(name)))
+  }
+})
+
+test('a new seed can select a different teacher even for a single class', () => {
+  const teachers = [...'ABC'].map(name => ({ name, classes: ['X'], defaultStatus: 'yes' }))
+  const draws = Array.from({ length: 32 }, (_, i) => buildSchedule(
+    {}, [{ key: 'a', requiredClasses: ['X'] }], teachers, yesStatus, { random: true, randomSeed: String(i) },
+  )[0].assignments.X)
+  assert.deepEqual(new Set(draws), new Set(['A', 'B', 'C']))
 })

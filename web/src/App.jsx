@@ -2165,7 +2165,7 @@ export default function App() {
     const countOverride = attendanceCountsByMonth[monthKey]?.[sessionKey]
     const volunteerOverride = countOverride?.volunteersOverride
     const volunteer = volunteerOverride != null ? volunteerOverride
-      : session.selectedTeachers.length + session.selectedMaybeTeachers.length
+      : session.selectedTeachers.length
 
     const openClasses = getSessionClasses(session)
     let studentTotal = 0
@@ -3537,7 +3537,9 @@ export default function App() {
                 <label className="toggle-label"><input type="checkbox" checked={specialRules.wangSplit !== false} onChange={(e) => setSpecialRule('wangSplit', e.target.checked)} disabled={!canEditAdmin} /><span className="toggle-track"><span className="toggle-thumb" /></span></label>
               </div>}
               <div className="special-rule-row compact">
-                <div><strong>ランダム</strong><p>複数候補からランダムに選びます。</p></div>
+                <div><strong>ランダム</strong><p>{year >= 2027
+                  ? 'できるだけ全員に担当を割り振り、回数の偏りや連続担当を減らします。同じ条件の候補から抽選するため、再抽選しても変わらない場合があります。'
+                  : '複数候補からランダムに選びます。'}</p></div>
                 <div className="special-rule-actions">
                   <button type="button" className="ghost-btn" onClick={rerollRandomAssignments} disabled={!canEditAdmin}>再抽選</button>
                   <label className="toggle-label"><input type="checkbox" checked={specialRules.random === true} onChange={(e) => setSpecialRule('random', e.target.checked)} disabled={!canEditAdmin} /><span className="toggle-track"><span className="toggle-thumb" /></span></label>
